@@ -1,0 +1,69 @@
+name: publish
+
+# Publish the pre-warmed CI image to GHCR (ghcr.io/kotoshu/ci) — the image
+# the README's `docker://ghcr.io/kotoshu/ci:latest` example pulls.
+# Push a vX.Y.Z tag to publish that kotoshu version as :X.Y.Z and :latest;
+# workflow_dispatch builds with an optional KOTOSHU_VERSION (empty = latest
+# from RubyGems) and moves :latest only.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "kotoshu gem version to bake in (empty = latest from RubyGems)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image tags
+        id: tags
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="${{ inputs.version }}"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          if [ -n "${version}" ]; then
+            echo "tags=ghcr.io/kotoshu/ci:${version},ghcr.io/kotoshu/ci:latest" >> "$GITHUB_OUTPUT"
+          else
+            echo "tags=ghcr.io/kotoshu/ci:latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            KOTOSHU_VERSION=${{ steps.tags.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+
+      - name: Verify the published image (pull back and run)
+        run: |
+          IFS=',' read -ra TAGS <<< "${{ steps.tags.outputs.tags }}"
+          docker pull "${TAGS[0]}"
+          docker run --rm "${TAGS[0]}" --version
